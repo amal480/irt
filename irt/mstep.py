@@ -120,6 +120,26 @@ def difficulty_to_rating(difficulty: float, cfg: Config) -> float:
     return cfg.initial_rating + cfg.scale * math.log10(d / (1.0 - d))
 
 
+def rating_cap(rating: float, cfg: Config) -> float:
+    """The range Eq. 8 can produce: R0 +- S log10((1 - eps) / eps)."""
+    lim = cfg.scale * math.log10((1.0 - cfg.difficulty_eps) / cfg.difficulty_eps)
+    return min(max(rating, cfg.initial_rating - lim), cfg.initial_rating + lim)
+
+
+def centred_difficulty(q: QuestionState, d_c: float, d_t: float | None, cfg: Config) -> float:
+    """V2 centred M-step (fix (b)). Eq. 5's d_c was computed with surprise measured against the question's own Rc, so
+    it says how much harder or easier the question is than Rc: Rc <- cap(Rc + S log10(d / (1 - d))), d = d_c clamped
+    to [eps, 1 - eps]. The rating is Rc plus the Eq. 7 time signal (w_t S log10(d_t / (1 - d_t))), capped. Returns
+    the difficulty that Eq. 8 maps to that rating."""
+    d = min(max(d_c, cfg.difficulty_eps), 1.0 - cfg.difficulty_eps)
+    q.rc = rating_cap(q.rc + cfg.scale * math.log10(d / (1.0 - d)), cfg)
+    rating = q.rc
+    if cfg.components.time_signal and d_t is not None and 0.0 < d_t < 1.0:
+        rating += cfg.time_weight * cfg.scale * math.log10(d_t / (1.0 - d_t))
+    rating = rating_cap(rating, cfg)
+    return 1.0 / (1.0 + 10.0 ** (-(rating - cfg.initial_rating) / cfg.scale))
+
+
 def run_mstep(by_question: dict[str, list[Response]], questions: dict[str, QuestionState],
               cfg: Config) -> dict[str, float]:
     """One M-step over every question. Only stable questions (at least min_attempts qualified responses) get a new
@@ -135,10 +155,15 @@ def run_mstep(by_question: dict[str, list[Response]], questions: dict[str, Quest
         unaided = [r for r in evidence if r.hint_level_used == 0]
         q.point_biserial = point_biserial(unaided) if len(unaided) >= cfg.min_attempts else None
         q.discrimination = discrimination_multiplier(q.point_biserial, cfg)
+        if cfg.centred_mstep and q.rc is None:
+            q.rc = q.rating                         # Rc starts at the rating the question has when first re-rated
         d_c = correctness_difficulty(evidence, q, cfg)
         if d_c is None:
             continue
-        q.difficulty = composite_difficulty(d_c, time_difficulty(rows, cfg), cfg)
+        if cfg.centred_mstep:
+            q.difficulty = centred_difficulty(q, d_c, time_difficulty(rows, cfg), cfg)
+        else:
+            q.difficulty = composite_difficulty(d_c, time_difficulty(rows, cfg), cfg)
         new_rating = difficulty_to_rating(q.difficulty, cfg)
         deltas[qid] = abs(new_rating - q.rating)
         q.rating = new_rating

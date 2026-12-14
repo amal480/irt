@@ -14,9 +14,71 @@ answer is rated against the student's ability **at the moment of that answer**. 
 
 Between calibrations, question ratings stay fixed and only student ratings move after each new answer.
 
+## Two versions: V2 (production) and the paper
+
+Both are in the code, each a preset in `irt/config.py`:
+
+```python
+cfg = Config.v2()      # the default (Config() is the same): use this in production
+cfg = Config.paper()   # exactly the paper's method: reproduces the paper's Table 2
+```
+
+V2 keeps the paper's calibration and changes three things. Each is its own setting in `Config`:
+
+| setting | V2 | paper | what it does |
+|---|---|---|---|
+| `centred_mstep` | on | off | **Fix (b) of the M-step.** Each answer's surprise is measured against the question's own current rating instead of the average question, and the rating moves from where it is, so the EM loop settles at the most likely difficulty given the snapshots. The paper's version is exact only when everyone who answered is equally strong; otherwise hard questions come out a bit too easy and easy ones a bit too hard |
+| `live_update` | `"belo"` | `"elo"` | **Bayesian Elo for students.** Each student has a mean `m` (best guess) and a variance `v` (how unsure we are). New students move fast and settled ones slowly, worked out from `v`; a small `tau` per answer lets students keep changing. No components in live updates |
+| `repeat_offset` | on | off | **Repeated questions.** The prediction gets an offset from the student's last answer to the same question (right or wrong, within a day or not) |
+
+`tau` and the four offsets are fitted from the data at every calibration run, so nothing has to be tuned by hand. The
+full explanation, with the equations and worked numbers, is in [V2.md](V2.md).
+
+**Results on v3** (latest 10% held out; log-loss, lower is better): paper 0.5134, V2 0.4932 (best of all methods
+tried, including Elo with uncertainty-based K and TrueSkill Through Time). V2 was also confirmed on a fresh month
+of data (12 Nov to 12 Dec 2026, recalibrated nightly): paper 0.5260, V2 0.5046.
+
+## For developers: running V2
+
+```python
+from irt import calibrate, read_responses_csv, Model, Response
+
+# 1. Calibration run: all answers so far (scheduled job; see "how often" below)
+model = calibrate(read_responses_csv("data/prepared/english.csv"))
+model.save("english_model.json")
+
+# 2. Live service: load the latest model
+model = Model.load("english_model.json")
+qid = model.select_question(student_id, "English", target=0.65, candidates=allowed_ids)   # practice
+p = model.predict(student_id, qid, "English")              # chance of a correct answer (optional)
+model.update(Response(response_id=..., student_id=student_id, question_id=qid, topic_id="English",
+                      answered_at=now, is_correct=answer_was_right))   # after every answer
+rating = model.student_rating(student_id, "English")         # for display, 1500 = average
+```
+
+- **One rating per student per subject.** Use the subject as `topic_id` (as in the data).
+- **Skips.** A question the student opened and skipped (moved on without answering) is sent as a wrong answer
+  (`is_correct=False`). A question still open when the session ends is not sent. This is the paper's rule, and the one
+  every result above was measured with.
+- **Practice.** One question at a time, chosen with `select_question` at a 65% target from the latest rating, works
+  best. If questions are fetched in batches, every question in a batch is chosen from the rating at the start of the
+  batch: keep batches small (5-10), and smaller for new students, whose rating moves most at first. Calling
+  `update` for each answer in order gives the same ratings whether answers arrive one by one or with the batch.
+- **Mocks.** Fixed papers: no selection needed; call `update` for each answer in order when the paper is submitted.
+- **Log what the calibration needs.** Every answer, including skips, with its time, position in the session and
+  time spent: the calibration uses them (fatigue, guess detection, time signal), the live update does not.
+- **How often to calibrate.** `calibrate` is one full run (questions, then `tau` and offsets, then every student's
+  `m, v`); the schedule is your choice. Only nightly runs have been tested with V2 (31 nights: `tau` barely moved).
+  With the paper's live update, nightly, 3-day and weekly runs were almost identical.
+- **Saved model.** `format_version` 2 holds the question ratings, every student's `m, v`, each student's last answer
+  per question, `tau`, the offsets and the version. Format 1 files (paper models) still load.
+- **Known limit.** V2's predicted chances are slightly over-confident in places (calibration error ECE 0.014 on v3,
+  versus 0.007 for the best baseline). Ranking and log-loss are the best of all methods tried.
+
 ## Folder layout
 
 ```
+V2.md                                    how V2 (the production version) works
 paper/item_response_theory_updated.pdf   the paper (Sections 4-5: method, 6-7: experiments and results)
 data/raw/          raw platform exports, one per subject (v3 snapshot, 17 Sep - 11 Nov 2026)
 data/prepared/     the same data after stage 1 (below); the input the method reads
@@ -69,9 +131,12 @@ Steps 3-4 are fitted on the calibration responses only and then applied to later
 | Time winsorizing, Eq. 23 (5.5) | `irt/preprocessing.py` `fit_time_stats` |
 | Live updates between calibrations (Algorithm 1, line 7) | `irt/model.py` `Model.update`, `Model.predict` |
 | Baselines: naive p-correct, standard Elo, Rasch by marginal maximum likelihood (6.2) | `irt/baselines.py` |
-| Split and metrics ECE / RMSE / AUC, Eqs. 24-26 (6) | `irt/evaluation.py`, `scripts/evaluate.py` |
+| Split and metrics ECE / RMSE / AUC, Eqs. 24-26 (6); log-loss and Brier | `irt/evaluation.py`, `scripts/evaluate.py` |
+| **V2:** centred M-step (fix b) | `irt/equations.py` `surprise_theta`, `irt/mstep.py` `centred_difficulty` |
+| **V2:** Bayesian Elo live update, repeat offset, fitting tau and the offsets | `irt/belo.py`; `irt/model.py` `Model.update`, `Model.predict`, `Model.select_question` |
+| **V2:** a calibration run (questions, then tau, offsets and every student's m, v) | `irt/calibration.py` `calibrate` |
 
-All hyperparameters are in `irt/config.py`. Defaults are the configuration behind the paper's results: a question is
+All hyperparameters are in `irt/config.py`. The calibration defaults are the configuration behind the paper's results: a question is
 stable after 10 qualified responses (first attempts that are not probable guesses); the M-step uses the qualified
 responses of every student, weighted by each student's rating at that moment; student K is 80 until 10 qualified
 attempts, then 40 (the paper's printed default is 40/20); question K 32/16 in the bootstrap; EM stops when no
@@ -89,7 +154,8 @@ need pandas and numpy.
 pip install -r requirements.txt
 
 python scripts/prepare_data.py --check     # stage 1: re-prepare data/raw/ and check it equals data/prepared/
-python scripts/evaluate.py                 # the paper's Table 2: ours vs Elo, Rasch, p-correct
+python scripts/evaluate.py                 # V2 vs Elo, Rasch, p-correct
+python scripts/evaluate.py --version paper # the paper's Table 2
 python scripts/evaluate.py --boot 0        # the same without the significance marks
 python scripts/evaluate.py --disable time_signal discrimination   # our method with components switched off
 python -m pytest                           # unit tests
@@ -100,9 +166,10 @@ Using it from code:
 ```python
 from irt import Config, calibrate, read_responses_csv
 
-model = calibrate(read_responses_csv("data/prepared/english.csv"))
+model = calibrate(read_responses_csv("data/prepared/english.csv"))               # V2
+paper = calibrate(read_responses_csv("data/prepared/english.csv"), Config.paper())  # the paper's method
 p = model.predict(student_id, question_id, "English")            # chance of a correct answer
-q = model.select_question(student_id, "English", target=0.70)    # question nearest a 70% chance
+q = model.select_question(student_id, "English", target=0.65)    # question nearest a 65% chance
 p_before = model.update(response)                                 # after each new answer
 model.save("model.json")
 ```

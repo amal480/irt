@@ -1,12 +1,14 @@
-"""Reproduce the paper's Table 2: our method against standard Elo, Rasch and naive p-correct on held-out data.
+"""Our method against standard Elo, Rasch and naive p-correct on held-out data.
 
-    python scripts/evaluate.py
+    python scripts/evaluate.py                                           # V2 (the production version)
+    python scripts/evaluate.py --version paper                           # the paper's Table 2
     python scripts/evaluate.py --disable time_signal discrimination    # our method with components switched off
     python scripts/evaluate.py --boot 0                                  # values only, no significance marks
 
 For each subject: read data/prepared/<subject>.csv, hold out the latest 10% of responses, fit every method on the
 rest, and predict the held-out responses in time order, each before its answer. Scores (ECE, RMSE, AUC) are pooled over
-the four subjects, on all held-out responses and on first attempts. A mark means the difference from our method is
+the four subjects, on all held-out responses and on first attempts. Log-loss and Brier are reported besides the
+paper's ECE, RMSE and AUC. A mark means the difference from our method is
 clear: its 95% bootstrap interval, resampling held-out students within each subject (2,000 resamples, seed 0),
 excludes zero. * = clearly worse than ours, + = clearly better than ours.
 """
@@ -54,7 +56,16 @@ def auc(p: np.ndarray, y: np.ndarray) -> float:
     return float((ranks[y == 1].sum() - pos * (pos + 1) / 2) / (pos * (len(y) - pos)))
 
 
-METRICS = {"ECE": ece, "RMSE": rmse, "AUC": auc}
+def log_loss(p: np.ndarray, y: np.ndarray) -> float:
+    p = np.clip(p, 1e-12, 1 - 1e-12)
+    return float(-np.mean(y * np.log(p) + (1 - y) * np.log(1 - p)))
+
+
+def brier(p: np.ndarray, y: np.ndarray) -> float:
+    return float(np.mean((p - y) ** 2))
+
+
+METRICS = {"Log-loss": log_loss, "Brier": brier, "ECE": ece, "RMSE": rmse, "AUC": auc}
 
 
 def predict_subject(subject: str, cfg: Config) -> dict:
@@ -66,8 +77,10 @@ def predict_subject(subject: str, cfg: Config) -> dict:
     model = calibrate(train, cfg)
     test = sorted(test, key=lambda r: r.sort_key())
     preds["Ours"] = {r.response_id: model.update(r) for r in test}
+    live = (f"; tau {model.live.tau:.2f}, repeat offsets " + ", ".join(f"{x:+.2f}" for x in model.live.offsets)
+            if model.live is not None else "")
     print(f"{subject}: {len(train):,} calibration responses, {len(test):,} held out; our EM "
-          f"{model.info.iterations} iterations, converged {model.info.converged}", flush=True)
+          f"{model.info.iterations} iterations, converged {model.info.converged}{live}", flush=True)
     return {"y": np.array([1.0 if r.is_correct else 0.0 for r in test]),
             "first": np.array([not r.is_repeat for r in test]),
             "student": [r.student_id for r in test],
@@ -111,14 +124,19 @@ def main() -> int:
     ap.add_argument("--disable", nargs="*", default=[], choices=COMPONENTS, metavar="COMPONENT",
                     help=f"switch components of our method off: {', '.join(COMPONENTS)}")
     ap.add_argument("--boot", type=int, default=2000, help="bootstrap resamples for the marks (0 = no marks)")
+    ap.add_argument("--version", choices=("v2", "paper"), default="v2",
+                    help="our method's version: v2 (production, default) or paper (the paper's Table 2)")
     a = ap.parse_args()
-    cfg = Config().with_components(**{c: False for c in a.disable})
+    base = Config.v2() if a.version == "v2" else Config.paper()
+    cfg = base.with_components(**{c: False for c in a.disable})
+    print(f"Our method: version {a.version}")
     data = {s: predict_subject(s, cfg) for s in SUBJECTS}
     rng = np.random.default_rng(0)
     for answer_set, title in (("all", "All held-out responses"), ("first", "First attempts")):
         n = sum(int(d["first"].sum()) if answer_set == "first" else len(d["y"]) for d in data.values())
         print(f"\n### {title} ({n:,} responses, four subjects pooled)\n")
-        print("| method | ECE (lower better) | RMSE (lower better) | AUC (higher better) |\n|---|---|---|---|")
+        print("| method | Log-loss (lower better) | Brier (lower better) | ECE (lower better) | RMSE (lower better) "
+              "| AUC (higher better) |\n|---|---|---|---|---|---|")
         print("\n".join(pooled_table(data, answer_set, a.boot, rng)))
     print("\n* clearly worse than ours, + clearly better than ours, no mark: no clear difference")
     return 0

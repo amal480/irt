@@ -90,9 +90,19 @@ def k_question(r: Response, q: QuestionState | None, qualified_responses: int, c
     return base * k_multipliers(r, q, cfg)
 
 
+def surprise_theta(r: Response, q: QuestionState | None, cfg: Config) -> float:
+    """The snapshot on a 0-1 scale for Eq. 4. Paper (Eq. 3): against the average question R0. V2 centred M-step:
+    against the question's own correctness rating Rc (its rating until it has one), i.e. the chance this student
+    answers this question correctly."""
+    if cfg.centred_mstep and q is not None:
+        centre = q.rc if q.rc is not None else q.rating
+        return 1.0 / (1.0 + 10.0 ** (-(r.snapshot - centre) / cfg.scale))
+    return theta_hat(r.snapshot, cfg)
+
+
 def surprise_weight(r: Response, q: QuestionState | None, cfg: Config) -> float:
     """Eq. 4: (1 - theta_hat) * hc(k) for a correct answer, theta_hat * (1 + hp(k)) for a wrong one."""
-    th = theta_hat(r.snapshot, cfg)
+    th = surprise_theta(r, q, cfg)
     if r.is_correct:
         return (1.0 - th) * hint_credit(q, r.hint_level_used, cfg)
     return th * (1.0 + hint_penalty(q, r.hint_level_used, cfg))

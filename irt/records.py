@@ -49,3 +49,4 @@ class QuestionState:
     discrimination: float = 1.0              # m_disc, Eq. 22
     hint_credit: dict[int, float] = field(default_factory=dict)    # hc(k, q)
     hint_penalty: dict[int, float] = field(default_factory=dict)   # hp(k, q)
+    rc: float | None = None                  # V2 centred M-step: the rating from right/wrong answers alone, Rc

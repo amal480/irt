@@ -1,13 +1,24 @@
 """Configuration: every hyperparameter of the method and an on/off switch for each auxiliary component.
 
-Defaults are the configuration used for the results in the paper: the separate-gates method (a question is
-stable after ``min_attempts`` qualified responses, the M-step uses qualified responses from every student, and the
-student K switches after ``min_attempts`` qualified attempts) with student K 80/40.
+Two versions, each a preset:
+
+* ``Config.v2()`` (the default, ``Config()``): the production version. The paper's calibration with the centred rating
+  step, a Bayesian Elo live update for students (mean and variance), and an offset for repeated questions.
+* ``Config.paper()``: exactly the method behind the paper's results: the separate-gates method (a question is stable
+  after ``min_attempts`` qualified responses, the M-step uses qualified responses from every student, and the student K
+  switches after ``min_attempts`` qualified attempts) with student K 80/40, and the paper's live Elo update.
+
+Each V2 change is its own setting (``centred_mstep``, ``live_update``, ``repeat_offset``), so any one can be checked
+on its own; the presets only set them together.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
+
+LIVE_UPDATES = ("belo", "elo")
+PAPER_SWITCHES = {"centred_mstep": False, "live_update": "elo", "repeat_offset": False}
+V2_SWITCHES = {"centred_mstep": True, "live_update": "belo", "repeat_offset": True}
 
 
 @dataclass(frozen=True)
@@ -80,7 +91,66 @@ class Config:
 
     components: Components = field(default_factory=Components)
 
+    # ---------------------------------------------------------------- V2 (Config.paper() switches these off)
+    centred_mstep: bool = True
+    """Fix (b) of the M-step: each answer's surprise (Eq. 3-4) is measured against the question's own current
+    correctness rating ``rc`` instead of the average question R0, and ``rc`` moves by S log10(d / (1 - d)) from where
+    it is (capped to the range Eq. 8 allows); the time signal (Eq. 7) is added once on top. Each M-step is then a step
+    towards the most likely difficulty given the snapshots."""
+
+    live_update: str = "belo"
+    """How student ratings move after each live answer. "belo": Bayesian Elo, each student a mean m and variance v on
+    the logit scale (see ``belo.py``), plain right/wrong, no components. "elo": the paper's Eq. 2 with K 80/40 and the
+    components."""
+
+    repeat_offset: bool = True
+    """Bayesian Elo only: on a question the student answered before, the prediction gets an offset that depends on
+    whether that last answer was right or wrong and whether it was less than ``repeat_short_days`` ago. The four
+    offsets are fitted at each calibration."""
+
+    tau_grid_max: float = 0.60              # tau (student change per answer, logits) is chosen on 0, step, ..., max
+    tau_grid_step: float = 0.01
+    repeat_short_days: float = 1.0          # a repeat within this many days gets the extra "short gap" offset
+    offset_ridge: float = 1.0               # ridge penalty on the four offsets (about a N(0, 1) prior)
+
+    # ---------------------------------------------------------------- presets
+
+    @classmethod
+    def v2(cls, **overrides) -> Config:
+        """The production version (the same as ``Config()``)."""
+        return cls(**{**V2_SWITCHES, **overrides})
+
+    @classmethod
+    def paper(cls, **overrides) -> Config:
+        """The method exactly as in the paper: no centred M-step, the paper's live Elo update, no repeat offset."""
+        return cls(**{**PAPER_SWITCHES, **overrides})
+
+    @property
+    def version(self) -> str:
+        """"v2", "paper", or "custom" when the V2 switches are mixed."""
+        current = {name: getattr(self, name) for name in V2_SWITCHES}
+        if current == V2_SWITCHES:
+            return "v2"
+        if current == PAPER_SWITCHES:
+            return "paper"
+        return "custom"
+
+    @property
+    def uses_belo(self) -> bool:
+        return self.live_update == "belo"
+
+    def tau_grid(self) -> list[float]:
+        steps = int(round(self.tau_grid_max / self.tau_grid_step))
+        return [round(self.tau_grid_step * i, 10) for i in range(steps + 1)]
+
     def __post_init__(self) -> None:
+        if self.live_update not in LIVE_UPDATES:
+            raise ValueError(f"live_update must be one of {LIVE_UPDATES}")
+        if self.repeat_offset and not self.uses_belo:
+            raise ValueError("repeat_offset needs live_update='belo'")
+        if self.tau_grid_step <= 0 or self.tau_grid_max < 0 or self.offset_ridge < 0 or self.repeat_short_days <= 0:
+            raise ValueError("tau_grid_step and repeat_short_days must be positive; tau_grid_max and offset_ridge "
+                             "non-negative")
         positive = ("scale", "k_student_new", "k_student_stable", "k_question_new", "k_question_stable",
                     "em_tolerance", "time_cap_seconds", "repeat_time_constant_days", "discrimination_good")
         for name in positive:
@@ -98,3 +168,13 @@ class Config:
     def with_components(self, **switches: bool) -> Config:
         """A copy with some components switched, e.g. ``cfg.with_components(time_signal=False)``."""
         return replace(self, components=replace(self.components, **switches))
+
+    @classmethod
+    def from_dict(cls, raw: dict, missing_as: str = "v2") -> Config:
+        """Rebuild a saved config. Settings missing from ``raw`` (files written before V2) take the ``missing_as``
+        preset's values."""
+        raw = dict(raw)
+        comps = Components(**raw.pop("components", {}))
+        known = {f.name for f in fields(cls)}
+        preset = PAPER_SWITCHES if missing_as == "paper" else V2_SWITCHES
+        return cls(**{**preset, **{k: v for k, v in raw.items() if k in known}, "components": comps})

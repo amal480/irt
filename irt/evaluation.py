@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -26,6 +27,20 @@ def ece(p: Sequence[float], y: Sequence[float], bins: int = 10) -> float:
 def rmse(p: Sequence[float], y: Sequence[float]) -> float:
     """Eq. 25."""
     return (sum((pi - yi) ** 2 for pi, yi in zip(p, y, strict=False)) / len(p)) ** 0.5
+
+
+def brier(p: Sequence[float], y: Sequence[float]) -> float:
+    """Mean squared error of the predicted chances (RMSE squared). Lower is better."""
+    return sum((pi - yi) ** 2 for pi, yi in zip(p, y, strict=False)) / len(p)
+
+
+def log_loss(p: Sequence[float], y: Sequence[float], eps: float = 1e-12) -> float:
+    """Mean of -log(chance given to what happened). Lower is better; it punishes confident mistakes most."""
+    total = 0.0
+    for pi, yi in zip(p, y, strict=False):
+        pi = min(max(pi, eps), 1.0 - eps)
+        total -= math.log(pi) if yi == 1 else math.log(1.0 - pi)
+    return total / len(p)
 
 
 def auc(p: Sequence[float], y: Sequence[float]) -> float:
@@ -69,6 +84,8 @@ class Scores:
     ece: float
     rmse: float
     auc: float
+    log_loss: float
+    brier: float
 
 
 @dataclass
@@ -80,7 +97,8 @@ class EvaluationReport:
 
 
 def _scores(p: list[float], y: list[float]) -> Scores:
-    return Scores(responses=len(p), ece=ece(p, y), rmse=rmse(p, y), auc=auc(p, y))
+    return Scores(responses=len(p), ece=ece(p, y), rmse=rmse(p, y), auc=auc(p, y), log_loss=log_loss(p, y),
+                  brier=brier(p, y))
 
 
 def evaluate(responses: Sequence[Response], config: Config | None = None,

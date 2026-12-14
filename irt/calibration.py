@@ -7,6 +7,7 @@ import logging
 from collections.abc import Sequence
 from datetime import datetime, timezone
 
+from .belo import fit_live
 from .config import Config
 from .estep import run_bootstrap, run_estep
 from .model import CalibrationInfo, Model
@@ -18,11 +19,15 @@ logger = logging.getLogger(__name__)
 
 
 def calibrate(responses: Sequence[Response], config: Config | None = None) -> Model:
-    """Calibrate question difficulties and student ratings on historical responses.
+    """Calibrate question difficulties and student ratings on historical responses: one full calibration run.
 
     The responses are sorted, repeat attempts are marked from their own history, time caps and guess thresholds are
-    fitted on them, and the EM loop runs from a one-time joint Elo bootstrap. The responses are modified in place
-    (derived fields and snapshots)."""
+    fitted on them, and the EM loop runs from a one-time joint Elo bootstrap. With the V2 live update (the default),
+    the run then fits tau and the repeat offsets on the same responses and replays them to give every student a
+    mean and variance (``belo.fit_live``). The responses are modified in place (derived fields and snapshots).
+
+    How often to run it (nightly, weekly, after N new answers) is the caller's choice; between runs only
+    ``Model.update`` is needed."""
     cfg = config or Config()
     if not responses:
         raise ValueError("no responses to calibrate on")
@@ -57,5 +62,11 @@ def calibrate(responses: Sequence[Response], config: Config | None = None) -> Mo
         logger.warning("EM stopped after %d iterations without converging (last change %.3f)",
                        info.iterations, info.max_rating_changes[-1])
     info.calibrated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    return Model(config=cfg, questions=questions, student_ratings=ratings, student_attempts=attempts,
-                 time_stats=time_stats, last_attempt=last_attempt, info=info)
+    if not cfg.uses_belo:
+        return Model(config=cfg, questions=questions, student_ratings=ratings, student_attempts=attempts,
+                     time_stats=time_stats, last_attempt=last_attempt, info=info)
+    live, final = fit_live(ordered, {qid: q.rating for qid, q in questions.items()}, ratings, cfg)
+    logger.debug("live fit: tau %.2f, offsets %s", live.tau, live.offsets)
+    return Model(config=cfg, questions=questions, student_ratings={}, student_attempts=attempts,
+                 time_stats=time_stats, last_attempt=last_attempt, info=info,
+                 student_states=final.states, live=live, last_answers=final.last_answers)
