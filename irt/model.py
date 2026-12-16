@@ -89,7 +89,8 @@ class Model:
     def select_question(self, student_id: str, topic_id: str, target: float,
                         candidates: Iterable[str] | None = None, at: datetime | None = None) -> str | None:
         """The candidate whose predicted chance of a correct answer is closest to ``target``. Paper: Section 4.9,
-        Eq. 12, the rating closest to R_s + S log10((1 - target) / target) (the same thing without offsets).
+        Eq. 12, the rating closest to R_s + S log10((1 - target) / target) (nearly always the same pick when
+        no offset applies).
         Candidates default to every known question of the topic."""
         if not 0.0 < target < 1.0:
             raise ValueError("target must be in (0, 1)")
