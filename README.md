@@ -27,7 +27,7 @@ V2 keeps the paper's calibration and changes three things. Each is its own setti
 
 | setting | V2 | paper | what it does |
 |---|---|---|---|
-| `centred_mstep` | on | off | **Fix (b) of the M-step.** Each answer's surprise is measured against the question's own current rating instead of the average question, and the rating moves from where it is, so the EM loop settles at the most likely difficulty given the snapshots (a true M-step; the paper takes only the first step, from 1500). Small effect on ratings, no clear change in prediction |
+| `centred_mstep` | on | off | **Fix (b) of the M-step.** Each answer's surprise is measured against the question's own current rating instead of the average question, and the rating moves from where it is, so the EM loop settles at the most likely difficulty given the snapshots (a true M-step; the paper takes only the first step, from 1500). Question ratings are more consistent between student groups; no clear change in prediction |
 | `live_update` | `"belo"` | `"elo"` | **Bayesian Elo for students.** Each student has a mean `m` (best guess) and a variance `v` (how unsure we are). New students move fast and settled ones slowly, worked out from `v`; a small `tau` per answer lets students keep changing. No components in live updates |
 | `repeat_offset` | on | off | **Repeated questions.** The prediction gets an offset from the student's last answer to the same question (right or wrong, within a day or not) |
 
