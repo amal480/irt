@@ -132,6 +132,7 @@ Steps 3-4 are fitted on the calibration responses only and then applied to later
 | Live updates between calibrations (Algorithm 1, line 7) | `irt/model.py` `Model.update`, `Model.predict` |
 | Baselines: naive p-correct, standard Elo, Rasch by marginal maximum likelihood (6.2) | `irt/baselines.py` |
 | Split and metrics ECE / RMSE / AUC, Eqs. 24-26 (6); log-loss and Brier | `irt/evaluation.py`, `scripts/evaluate.py` |
+| Stronger baselines (not in the paper): Elo with uncertainty-based K, TrueSkill Through Time, Rasch (online ability), Rasch + practice, Best-LR; tuning rule | `irt/extra_baselines.py`, `scripts/compare_baselines.py` |
 | **V2:** centred M-step (fix b) | `irt/equations.py` `surprise_theta`, `irt/mstep.py` `centred_difficulty` |
 | **V2:** Bayesian Elo live update, repeat offset, fitting tau and the offsets | `irt/belo.py`; `irt/model.py` `Model.update`, `Model.predict`, `Model.select_question` |
 | **V2:** a calibration run (questions, then tau, offsets and every student's m, v) | `irt/calibration.py` `calibrate` |
@@ -148,7 +149,7 @@ Each auxiliary component is a switch in `Components` (`irt/config.py`): `fatigue
 ## Running it
 
 Python 3.10+. The method uses the standard library only; stage 1, the Rasch baseline and the evaluation script
-need pandas and numpy.
+need pandas and numpy; the stronger baselines also need scipy, scikit-learn and trueskillthroughtime.
 
 ```bash
 pip install -r requirements.txt
@@ -158,6 +159,12 @@ python scripts/evaluate.py                 # V2 vs Elo, Rasch, p-correct
 python scripts/evaluate.py --version paper # the paper's Table 2
 python scripts/evaluate.py --boot 0        # the same without the significance marks
 python scripts/evaluate.py --disable time_signal discrimination   # our method with components switched off
+python scripts/compare_baselines.py --workers 4                   # V2 vs the stronger baselines (tuned as reported)
+python scripts/compare_baselines.py --data DIR --nights 2026-11-12 2026-12-12 --workers 4
+                                           # the fresh-month run: everything refitted every night, v3 settings
+                                           # (about 1.5 hours for the split with 4 workers; the nightly run is much
+                                           # longer: 31 nights x 4 subjects of fits. Tuned settings and log-loss match
+                                           # the reported v3 results exactly)
 python -m pytest                           # unit tests
 ```
 
